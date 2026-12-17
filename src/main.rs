@@ -197,6 +197,35 @@ fn render_badge_icon(count: u32) -> Image<'static> {
     Image::new_owned(rgba, SIZE as u32, SIZE as u32)
 }
 
+#[cfg(windows)]
+fn sync_winrust_badge(hwnd: *mut std::ffi::c_void, count: u32) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, RegisterWindowMessageW, RemovePropW, SetPropW, HWND_BROADCAST,
+    };
+
+    static WINRUST_PROP: OnceLock<Vec<u16>> = OnceLock::new();
+    static WINRUST_MSG: OnceLock<u32> = OnceLock::new();
+
+    let prop_name = WINRUST_PROP.get_or_init(|| "WinRustBadge\0".encode_utf16().collect());
+    let msg = *WINRUST_MSG.get_or_init(|| {
+        let msg_name: Vec<u16> = "WinRustBadgeChanged\0".encode_utf16().collect();
+        unsafe { RegisterWindowMessageW(msg_name.as_ptr()) }
+    });
+
+    unsafe {
+        if count > 0 {
+            let _ = SetPropW(hwnd, prop_name.as_ptr(), count as usize as HANDLE);
+        } else {
+            let _ = RemovePropW(hwnd, prop_name.as_ptr());
+        }
+        if msg != 0 {
+            let _ = PostMessageW(HWND_BROADCAST, msg, 0, 0);
+        }
+    }
+}
+
 fn apply_taskbar_badge(app: &AppHandle, count: u32) {
     if let Some(win) = app.get_webview_window("main") {
         #[cfg(windows)]
@@ -209,6 +238,10 @@ fn apply_taskbar_badge(app: &AppHandle, count: u32) {
             } else {
                 let _ = win.set_overlay_icon(None);
                 let _ = win.request_user_attention(None);
+            }
+
+            if let Ok(hwnd) = win.hwnd() {
+                sync_winrust_badge(hwnd.0, count);
             }
         }
     }
@@ -270,6 +303,7 @@ fn open_or_focus_window(app: &AppHandle) {
 }
 
 fn hibernate_window(app: &AppHandle) {
+    apply_taskbar_badge(app, 0);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.destroy();
     }
