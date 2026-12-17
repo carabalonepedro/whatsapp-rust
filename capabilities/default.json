@@ -1,0 +1,9 @@
+{
+  "identifier": "default",
+  "description": "Allow WhatsApp Web to trigger native Windows notifications via Tauri",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["https://web.whatsapp.com/*"]
+  },
+  "permissions": ["core:default", "notification:default"]
+}

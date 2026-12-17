@@ -1,11 +1,12 @@
 [package]
 name = "whatsapp-rust"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Lightweight WhatsApp Web desktop launcher in Rust + Tauri v2 with RAM limits and tray hibernation"
+description = "Lightweight WhatsApp Web desktop launcher in Rust + Tauri v2 with RAM limits, tray hibernation, and native Windows notifications"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
