@@ -73,34 +73,107 @@ const WHATSAPP_BRIDGE_JS: &str = r#"(function() {
     window.Notification = NativeWhatsAppNotification;
   }
 
-  // 2. Windows Taskbar unread count badge synced with WhatsApp Web title "(3) WhatsApp"
+  // 2. Windows Taskbar + WinRust unread count badge synced with WhatsApp Web (DOM + document.title)
   let lastCount = -1;
-  function syncUnreadBadge() {
-    const m = (document.title || '').match(/^\((\d+)\)/);
-    const count = m ? parseInt(m[1], 10) : 0;
-    if (count !== lastCount) {
+
+  function readUnreadCount() {
+    // Source A: document.title "(91) WhatsApp"
+    let titleCount = 0;
+    const tm = (document.title || '').match(/^\((\d+)\)/);
+    if (tm) titleCount = parseInt(tm[1], 10) || 0;
+
+    // Source B: Left sidebar "Conversas" / "Chats" button badge (shows total unread chats, e.g. 91)
+    let sidebarCount = 0;
+    const navButtons = document.querySelectorAll(
+      'header button[aria-label], nav button[aria-label], [role="navigation"] button[aria-label]'
+    );
+    for (const btn of navButtons) {
+      const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+      if (label.includes('conversa') || label.includes('chat')) {
+        // Check aria-label first (e.g. "91 conversas não lidas" / "Chats, 91 unread")
+        const lm = label.match(/(\d+)/);
+        if (lm) {
+          sidebarCount = Math.max(sidebarCount, parseInt(lm[1], 10) || 0);
+        }
+        // Check badge spans inside the button
+        const spans = btn.querySelectorAll('span');
+        for (const sp of spans) {
+          const txt = (sp.textContent || '').trim();
+          if (/^\d+$/.test(txt)) {
+            sidebarCount = Math.max(sidebarCount, parseInt(txt, 10) || 0);
+          }
+        }
+      }
+    }
+
+    // Source C: "Não lidas" / "Unread" filter pill at top of chat list (e.g. "Não lidas 91")
+    let filterCount = 0;
+    const filterBtn =
+      document.getElementById('unread-filter') ||
+      Array.from(document.querySelectorAll('button[role="tab"], button')).find((b) => {
+        const t = (b.textContent || '').trim().toLowerCase();
+        return t.startsWith('não lidas') || t.startsWith('nao lidas') || t.startsWith('unread');
+      });
+    if (filterBtn) {
+      const fm = (filterBtn.textContent || '').match(/(\d+)/);
+      if (fm) filterCount = parseInt(fm[1], 10) || 0;
+    }
+
+    // Source D: Fallback counting visible unread chat badges in the chat list
+    let domCount = 0;
+    if (titleCount === 0 && sidebarCount === 0 && filterCount === 0) {
+      const badges = document.querySelectorAll(
+        '#pane-side span[aria-label*="não lida"], #pane-side span[aria-label*="unread"]'
+      );
+      for (const el of badges) {
+        const txt = (el.textContent || '').trim();
+        if (/^\d+$/.test(txt)) {
+          domCount += parseInt(txt, 10) || 0;
+        } else {
+          domCount += 1;
+        }
+      }
+    }
+
+    return Math.max(titleCount, sidebarCount, filterCount, domCount);
+  }
+
+  function syncUnreadBadge(force = false) {
+    const count = readUnreadCount();
+    if (force || count !== lastCount) {
       lastCount = count;
       tauriInvoke('set_whatsapp_badge', { count });
     }
   }
 
-  function startTitleObserver() {
-    syncUnreadBadge();
+  window.__waForceSyncBadge = function() {
+    syncUnreadBadge(true);
+  };
+
+  function startUnreadObservers() {
+    syncUnreadBadge(true);
     const titleEl = document.querySelector('title');
     if (titleEl) {
-      new MutationObserver(syncUnreadBadge).observe(titleEl, {
+      new MutationObserver(() => syncUnreadBadge(false)).observe(titleEl, {
         subtree: true,
         characterData: true,
         childList: true
       });
     }
-    setInterval(syncUnreadBadge, 1500);
+    // Initial hydration checks as WhatsApp Web finishes loading chats
+    setTimeout(() => syncUnreadBadge(true), 2500);
+    setTimeout(() => syncUnreadBadge(true), 6000);
+    setTimeout(() => syncUnreadBadge(true), 12000);
+    setInterval(() => syncUnreadBadge(false), 1500);
   }
 
+  window.addEventListener('focus', () => syncUnreadBadge(true));
+  document.addEventListener('visibilitychange', () => syncUnreadBadge(true));
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', startTitleObserver, { once: true });
+    document.addEventListener('DOMContentLoaded', startUnreadObservers, { once: true });
   } else {
-    startTitleObserver();
+    startUnreadObservers();
   }
 })();"#;
 
@@ -296,6 +369,7 @@ fn open_or_focus_window(app: &AppHandle) {
             }
             WindowEvent::Focused(true) => {
                 let _ = win_clone.request_user_attention(None);
+                let _ = win_clone.eval("window.__waForceSyncBadge && window.__waForceSyncBadge()");
             }
             _ => {}
         });
@@ -381,6 +455,19 @@ fn main() {
                             .title("WhatsApp Lite")
                             .body("Notificação nativa + badge na barra de tarefas ativos!")
                             .show();
+                        // Automatically restore real WhatsApp Web unread count after 4s
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(4));
+                            let h = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                if let Some(win) = h.get_webview_window("main") {
+                                    let _ = win.eval(
+                                        "window.__waForceSyncBadge && window.__waForceSyncBadge()",
+                                    );
+                                }
+                            });
+                        });
                     }
                     "hibernate" => hibernate_window(app),
                     "reload" => {

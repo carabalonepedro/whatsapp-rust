@@ -1,6 +1,6 @@
 [package]
 name = "whatsapp-rust"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Lightweight WhatsApp Web desktop launcher in Rust + Tauri v2 with RAM limits, tray hibernation, and native Windows/WinRust notifications"
 
