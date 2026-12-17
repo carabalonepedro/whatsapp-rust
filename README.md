@@ -1,17 +1,26 @@
 # WhatsApp Lite (`whatsapp-rust`)
 
-Launcher desktop leve para o WhatsApp Web em **Rust + Tauri v2**, com contenção de RAM do WebView2 e modo de hibernação na bandeja do sistema.
+> **Disclaimer:** This is an independent, unofficial open-source desktop wrapper for WhatsApp Web (`https://web.whatsapp.com`). It is not affiliated with, endorsed by, or associated with Meta Platforms, Inc. or WhatsApp LLC. All trademarks belong to their respective owners.
 
-## Recursos
-- **Limites de memória no WebView2:** heap V8 limitado a 256 MB (`--max-old-space-size=256`), cache de disco/mídia reduzido e limite de processo de renderização.
-- **Bandeja do sistema (System Tray):** fechar a janela no `X` minimiza para a bandeja sem perder notificações.
-- **Hibernar (liberar RAM):** destrói o WebView e mantém só o processo Rust na bandeja (~15 MB de RAM). Clique no ícone para reabrir mantendo sua sessão logada.
-- **Recarregar (limpar memória):** recria o WebView do zero para limpar vazamentos de RAM acumulados.
+Lightweight desktop wrapper for WhatsApp Web built with **Rust + Tauri v2** for Windows, focused on lower memory footprint, system tray hibernation, and native taskbar/notification integration.
+
+## Features
+- **WebView2 memory containment:** caps V8 JS heap (`--max-old-space-size=256`), limits disk/media cache, and restricts renderer processes.
+- **System Tray + Hibernation:** closing the window minimizes to the tray; clicking **Hibernar (liberar RAM)** destroys the WebView2 process leaving only the Rust tray host (~8–15 MB RAM) while keeping your session saved.
+- **Native Windows Toast notifications:** bridges WhatsApp Web notifications directly to Windows native Toast notifications.
+- **Native Taskbar Unread Badge:** displays unread count on the Windows Explorer taskbar (`ITaskbarList3::SetOverlayIcon`) and in parallel publishes `WinRustBadge` + `WinRustBadgeChanged` for the **WinRust** topbar.
 
 ## Download
-Baixe o executável standalone `whatsapp-rust.exe` na aba **Releases** deste repositório — não requer instalação.
+Download the standalone `whatsapp-rust.exe` from the **Releases** page (Windows 10/11 with WebView2).
 
-## Build local
+## Build from source
 ```powershell
+# Run in dev mode
+cargo run
+
+# Build optimized standalone executable
 cargo build --release
 ```
+
+## License
+Licensed under the [MIT License](LICENSE).

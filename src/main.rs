@@ -73,76 +73,122 @@ const WHATSAPP_BRIDGE_JS: &str = r#"(function() {
     window.Notification = NativeWhatsAppNotification;
   }
 
-  // 2. Windows Taskbar + WinRust unread count badge synced with WhatsApp Web (DOM + document.title)
+  // 2. Windows Taskbar + WinRust unread count badge synced with WhatsApp Web (DOM + sidebar + title)
   let lastCount = -1;
 
-  function readUnreadCount() {
-    // Source A: document.title "(91) WhatsApp"
-    let titleCount = 0;
-    const tm = (document.title || '').match(/^\((\d+)\)/);
-    if (tm) titleCount = parseInt(tm[1], 10) || 0;
+  function norm(str) {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  }
 
-    // Source B: Left sidebar "Conversas" / "Chats" button badge (shows total unread chats, e.g. 91)
-    let sidebarCount = 0;
-    const navButtons = document.querySelectorAll(
-      'header button[aria-label], nav button[aria-label], [role="navigation"] button[aria-label]'
-    );
-    for (const btn of navButtons) {
-      const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-      if (label.includes('conversa') || label.includes('chat')) {
-        // Check aria-label first (e.g. "91 conversas não lidas" / "Chats, 91 unread")
-        const lm = label.match(/(\d+)/);
-        if (lm) {
-          sidebarCount = Math.max(sidebarCount, parseInt(lm[1], 10) || 0);
-        }
-        // Check badge spans inside the button
-        const spans = btn.querySelectorAll('span');
-        for (const sp of spans) {
-          const txt = (sp.textContent || '').trim();
-          if (/^\d+$/.test(txt)) {
-            sidebarCount = Math.max(sidebarCount, parseInt(txt, 10) || 0);
+  function readUnreadCount() {
+    let best = 0;
+
+    // Source A: document.title "(91) WhatsApp"
+    const tm = (document.title || '').match(/\((\d+)\)/);
+    if (tm) best = Math.max(best, parseInt(tm[1], 10) || 0);
+
+    // Source B: Any aria-label mentioning unread chats/conversations (language/accent-agnostic)
+    for (const el of document.querySelectorAll('[aria-label]')) {
+      const lbl = norm(el.getAttribute('aria-label'));
+      if (
+        (lbl.includes('conversa') || lbl.includes('chat')) &&
+        (lbl.includes('nao lida') || lbl.includes('unread'))
+      ) {
+        const m = lbl.match(/(\d+)/);
+        if (m) best = Math.max(best, parseInt(m[1], 10) || 0);
+      }
+    }
+
+    // Source C: Chat icon in left navigation rail -> nearest button/tab -> numeric badge leaf
+    for (const icon of document.querySelectorAll('[data-icon*="chat" i]')) {
+      const btn = icon.closest('button, [role="button"], [role="tab"]');
+      if (!btn) continue;
+      const lbl = norm(btn.getAttribute('aria-label') || '');
+      const lm = lbl.match(/(\d+)/);
+      if (lm) best = Math.max(best, parseInt(lm[1], 10) || 0);
+      for (const node of btn.querySelectorAll('span, div')) {
+        if (node.children.length === 0) {
+          const t = (node.textContent || '').trim();
+          if (/^\d{1,4}$/.test(t)) {
+            best = Math.max(best, parseInt(t, 10) || 0);
           }
         }
       }
     }
 
-    // Source C: "Não lidas" / "Unread" filter pill at top of chat list (e.g. "Não lidas 91")
-    let filterCount = 0;
-    const filterBtn =
-      document.getElementById('unread-filter') ||
-      Array.from(document.querySelectorAll('button[role="tab"], button')).find((b) => {
-        const t = (b.textContent || '').trim().toLowerCase();
-        return t.startsWith('não lidas') || t.startsWith('nao lidas') || t.startsWith('unread');
-      });
-    if (filterBtn) {
-      const fm = (filterBtn.textContent || '').match(/(\d+)/);
-      if (fm) filterCount = parseInt(fm[1], 10) || 0;
-    }
-
-    // Source D: Fallback counting visible unread chat badges in the chat list
-    let domCount = 0;
-    if (titleCount === 0 && sidebarCount === 0 && filterCount === 0) {
-      const badges = document.querySelectorAll(
-        '#pane-side span[aria-label*="não lida"], #pane-side span[aria-label*="unread"]'
-      );
-      for (const el of badges) {
-        const txt = (el.textContent || '').trim();
-        if (/^\d+$/.test(txt)) {
-          domCount += parseInt(txt, 10) || 0;
-        } else {
-          domCount += 1;
+    // Source D: Top-left navigation rail numeric badge (Chats icon sits at x < 80, y < 180)
+    if (best === 0) {
+      for (const btn of document.querySelectorAll('button, [role="button"]')) {
+        const r = btn.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.left >= 0 && r.left < 80 && r.top >= 0 && r.top < 180) {
+          for (const node of btn.querySelectorAll('span, div')) {
+            if (node.children.length === 0) {
+              const t = (node.textContent || '').trim();
+              if (/^\d{1,4}$/.test(t)) {
+                best = Math.max(best, parseInt(t, 10) || 0);
+              }
+            }
+          }
         }
       }
     }
 
-    return Math.max(titleCount, sidebarCount, filterCount, domCount);
+    // Source E: "Não lidas" / "Unread" filter pill at top of chat list
+    if (best === 0) {
+      const filterBtn =
+        document.getElementById('unread-filter') ||
+        Array.from(document.querySelectorAll('button[role="tab"], button')).find((b) => {
+          const t = norm((b.textContent || '').trim());
+          return t.startsWith('nao lidas') || t.startsWith('unread');
+        });
+      if (filterBtn) {
+        const fm = (filterBtn.textContent || '').match(/(\d+)/);
+        if (fm) best = Math.max(best, parseInt(fm[1], 10) || 0);
+      }
+    }
+
+    // Source F: Fallback summing visible unread chat badges in #pane-side
+    if (best === 0) {
+      const pane = document.getElementById('pane-side');
+      if (pane) {
+        let sum = 0;
+        for (const el of pane.querySelectorAll('[aria-label]')) {
+          const lbl = norm(el.getAttribute('aria-label'));
+          if (lbl.includes('nao lida') || lbl.includes('unread')) {
+            const m = lbl.match(/(\d+)/);
+            if (m) {
+              sum += parseInt(m[1], 10) || 0;
+            } else {
+              const t = (el.textContent || '').trim();
+              sum += /^\d+$/.test(t) ? parseInt(t, 10) : 1;
+            }
+          }
+        }
+        best = Math.max(best, sum);
+      }
+    }
+
+    return best;
   }
 
   function syncUnreadBadge(force = false) {
     const count = readUnreadCount();
     if (force || count !== lastCount) {
       lastCount = count;
+      // 1. Try Tauri IPC if available
       tauriInvoke('set_whatsapp_badge', { count });
+      // 2. Always mirror into document.title so WebView2's native on_document_title_changed
+      //    notifies Rust directly (100% immune to WhatsApp Web CSP)
+      const baseTitle = (document.title || 'WhatsApp').replace(/^\(\d+\)\s*/, '') || 'WhatsApp';
+      const targetTitle = count > 0 ? `(${count}) ${baseTitle}` : baseTitle;
+      if (force && document.title === targetTitle) {
+        // Force a title change event so Rust re-reads even if count matched
+        document.title = targetTitle + ' ';
+      }
+      document.title = targetTitle;
     }
   }
 
@@ -299,24 +345,40 @@ fn sync_winrust_badge(hwnd: *mut std::ffi::c_void, count: u32) {
     }
 }
 
-fn apply_taskbar_badge(app: &AppHandle, count: u32) {
-    if let Some(win) = app.get_webview_window("main") {
-        #[cfg(windows)]
-        {
-            if count > 0 {
-                let _ = win.set_overlay_icon(Some(render_badge_icon(count)));
-                if !win.is_focused().unwrap_or(false) {
-                    let _ = win.request_user_attention(Some(UserAttentionType::Informational));
-                }
-            } else {
-                let _ = win.set_overlay_icon(None);
-                let _ = win.request_user_attention(None);
-            }
-
-            if let Ok(hwnd) = win.hwnd() {
-                sync_winrust_badge(hwnd.0, count);
+fn parse_title_unread_count(title: &str) -> u32 {
+    let trimmed = title.trim();
+    if let Some(rest) = trimmed.strip_prefix('(') {
+        if let Some(end) = rest.find(')') {
+            if let Ok(n) = rest[..end].parse::<u32>() {
+                return n;
             }
         }
+    }
+    0
+}
+
+fn apply_taskbar_badge_window(win: &tauri::WebviewWindow, count: u32) {
+    #[cfg(windows)]
+    {
+        if count > 0 {
+            let _ = win.set_overlay_icon(Some(render_badge_icon(count)));
+            if !win.is_focused().unwrap_or(false) {
+                let _ = win.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        } else {
+            let _ = win.set_overlay_icon(None);
+            let _ = win.request_user_attention(None);
+        }
+
+        if let Ok(hwnd) = win.hwnd() {
+            sync_winrust_badge(hwnd.0, count);
+        }
+    }
+}
+
+fn apply_taskbar_badge(app: &AppHandle, count: u32) {
+    if let Some(win) = app.get_webview_window("main") {
+        apply_taskbar_badge_window(&win, count);
     }
 }
 
@@ -353,7 +415,11 @@ fn open_or_focus_window(app: &AppHandle) {
         .inner_size(1200.0, 820.0)
         .resizable(true)
         .user_agent(USER_AGENT)
-        .initialization_script(WHATSAPP_BRIDGE_JS);
+        .initialization_script(WHATSAPP_BRIDGE_JS)
+        .on_document_title_changed(|win, title| {
+            let count = parse_title_unread_count(&title);
+            apply_taskbar_badge_window(&win, count);
+        });
 
     #[cfg(windows)]
     {
