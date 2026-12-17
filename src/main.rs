@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod updater;
+
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -450,6 +452,8 @@ fn hibernate_window(app: &AppHandle) {
 }
 
 fn main() {
+    updater::cleanup_old_exe();
+
     let test_notif = std::env::args().any(|a| a == "--test-notification");
 
     let app = tauri::Builder::default()
@@ -494,8 +498,10 @@ fn main() {
                 true,
                 None::<&str>,
             )?;
+            let update_label = format!("Verificar atualizações (v{})", env!("CARGO_PKG_VERSION"));
+            let update_i = MenuItem::with_id(app, "check-update", &update_label, true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &hibernate_i, &reload_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &hibernate_i, &reload_i, &update_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -514,6 +520,15 @@ fn main() {
                                 open_or_focus_window(&h);
                             });
                         });
+                    }
+                    "check-update" => {
+                        updater::check_and_update(
+                            app.clone(),
+                            "whatsapp-rust",
+                            "whatsapp-rust.exe",
+                            "WhatsApp Lite",
+                            env!("CARGO_PKG_VERSION"),
+                        );
                     }
                     "quit" => {
                         app.exit(0);
