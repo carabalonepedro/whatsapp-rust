@@ -480,13 +480,6 @@ fn main() {
             }
 
             let open_i = MenuItem::with_id(app, "open", "Abrir WhatsApp", true, None::<&str>)?;
-            let test_i = MenuItem::with_id(
-                app,
-                "test-notif",
-                "Testar notificação + badge",
-                true,
-                None::<&str>,
-            )?;
             let hibernate_i = MenuItem::with_id(
                 app,
                 "hibernate",
@@ -502,10 +495,7 @@ fn main() {
                 None::<&str>,
             )?;
             let quit_i = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
-            let menu = Menu::with_items(
-                app,
-                &[&open_i, &test_i, &hibernate_i, &reload_i, &quit_i],
-            )?;
+            let menu = Menu::with_items(app, &[&open_i, &hibernate_i, &reload_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -513,28 +503,6 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => open_or_focus_window(app),
-                    "test-notif" => {
-                        apply_taskbar_badge(app, 3);
-                        let _ = app
-                            .notification()
-                            .builder()
-                            .title("WhatsApp Lite")
-                            .body("Notificação nativa + badge na barra de tarefas ativos!")
-                            .show();
-                        // Automatically restore real WhatsApp Web unread count after 4s
-                        let handle = app.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_secs(4));
-                            let h = handle.clone();
-                            let _ = handle.run_on_main_thread(move || {
-                                if let Some(win) = h.get_webview_window("main") {
-                                    let _ = win.eval(
-                                        "window.__waForceSyncBadge && window.__waForceSyncBadge()",
-                                    );
-                                }
-                            });
-                        });
-                    }
                     "hibernate" => hibernate_window(app),
                     "reload" => {
                         hibernate_window(app);
