@@ -22,5 +22,8 @@ cargo run
 cargo build --release
 ```
 
+## Releases
+Releases are published automatically: when a push to `main` carries a `version` in `Cargo.toml` that has no GitHub Release yet, the `Release` workflow runs the tests, builds `whatsapp-rust.exe`, and publishes `v<version>` with `SHA256SUMS.txt`. The in-app updater (tray → *Verificar atualizações*) picks it up from there. Pushes that don't bump the version publish nothing.
+
 ## License
 Licensed under the [MIT License](LICENSE).

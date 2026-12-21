@@ -1,40 +1,152 @@
 name: Release
 
+# Publica automaticamente quando a `version` do Cargo.toml muda na main:
+# se ainda não existe a Release v<version>, testa, compila e publica.
+# Push na main sem mudar a versão: termina no job `plan`, sem publicar.
+# Uma tag v* enviada à mão também publica, desde que bata com o Cargo.toml
+# e aponte para um commit que já está na main.
+#
+# Jobs com o mínimo de permissão: só `publish` pode escrever no repositório,
+# e ele não roda código do projeto nem pacotes de terceiros; apenas sobe o
+# artefato compilado no job `build` (que não instala Bun/npm).
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  build-windows:
+  plan:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $tag = "v$($meta.packages[0].version)"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          if ($env:REF_TYPE -eq 'tag') {
+            if ($env:REF_NAME -ne $tag) {
+              Write-Error "A tag $env:REF_NAME não bate com a versão do Cargo.toml ($tag)."
+              exit 1
+            }
+            git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "A tag $env:REF_NAME aponta para um commit que não está na main."
+              exit 1
+            }
+          }
+
+          # Fail closed: só publica com um 404 confirmado; qualquer outro erro para o job.
+          $out = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "A Release $tag já existe: nada a publicar. Para publicar, suba a version no Cargo.toml."
+            "publish=false" >> $env:GITHUB_OUTPUT
+          } elseif ($out -match 'HTTP 404') {
+            Write-Host "Publicando $tag."
+            "publish=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Error "Não foi possível verificar se a Release $tag existe:`n$out"
+            exit 1
+          }
+          exit 0
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Rust tests
+        run: cargo test
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+
+      - name: Bridge tests
+        run: |
+          bun install --frozen-lockfile
+          bun test src/bridge
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Generate SHA256 checksum
         shell: pwsh
         run: |
-          $hash = (Get-FileHash target/release/whatsapp-rust.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  whatsapp-rust.exe" | Out-File -Encoding ascii SHA256SUMS.txt
+          New-Item -ItemType Directory -Force dist-release | Out-Null
+          Copy-Item target/release/whatsapp-rust.exe dist-release/
+          $hash = (Get-FileHash dist-release/whatsapp-rust.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  whatsapp-rust.exe" | Out-File -Encoding ascii dist-release/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist-release/
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist-release
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          overwrite_files: false
+          fail_on_unmatched_files: true
           files: |
-            target/release/whatsapp-rust.exe
-            SHA256SUMS.txt
+            dist-release/whatsapp-rust.exe
+            dist-release/SHA256SUMS.txt

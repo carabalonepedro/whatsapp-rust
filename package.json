@@ -1,0 +1,11 @@
+{
+  "name": "whatsapp-rust-bridge",
+  "private": true,
+  "description": "Testes do Bridge JS (src/bridge). O app em si é Rust; isto só roda `bun test`.",
+  "scripts": {
+    "test": "bun test src/bridge"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4"
+  }
+}
