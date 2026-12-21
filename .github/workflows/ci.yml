@@ -20,3 +20,14 @@ jobs:
 
       - name: Check build
         run: cargo check --all-targets
+
+      - name: Rust tests
+        run: cargo test
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Bridge tests
+        run: |
+          bun install --frozen-lockfile
+          bun test src/bridge
