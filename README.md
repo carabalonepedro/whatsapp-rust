@@ -5,7 +5,9 @@
 Lightweight desktop wrapper for WhatsApp Web built with **Rust + Tauri v2** for Windows, focused on lower memory footprint, system tray hibernation, and native taskbar/notification integration.
 
 ## Features
-- **WebView2 memory containment:** caps V8 JS heap (`--max-old-space-size=256`), limits disk/media cache, and restricts renderer processes.
+- **WebView2 memory containment:** starts with a 256 MB V8 heap cap, limits disk/media cache, and restricts renderer processes. If the page runs out of memory, the app reopens it with the next cap (512, 1024, 2048 MB) and remembers it.
+- **Single instance:** launching the app again brings back the window that is already running in the tray.
+- **External links:** links open in your default browser. Twitter/X links open in [twitter-rust](https://github.com/carabalonepedro/twitter-rust) (v1.3.0+) when it is installed.
 - **System Tray + Hibernation:** closing the window minimizes to the tray; clicking **Hibernar (liberar RAM)** destroys the WebView2 process leaving only the Rust tray host (~8–15 MB RAM) while keeping your session saved.
 - **Native Windows Toast notifications:** bridges WhatsApp Web notifications directly to Windows native Toast notifications.
 - **Native Taskbar Unread Badge:** displays unread count on the Windows Explorer taskbar (`ITaskbarList3::SetOverlayIcon`) and in parallel publishes `WinRustBadge` + `WinRustBadgeChanged` for the **WinRust** topbar.

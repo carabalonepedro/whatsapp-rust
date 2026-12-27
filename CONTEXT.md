@@ -36,6 +36,14 @@ _Avoid_: fechada, suspensa, dormindo
 Hibernar e em seguida mostrar a janela de novo, assim que a destruição for confirmada. Serve para devolver a RAM sem o usuário precisar sair do app.
 _Avoid_: reload da página, refresh
 
+**Teto de memória**:
+O limite do heap JavaScript do WebView2. Começa em 256 MB e só sobe, um degrau por vez (512, 1024, 2048), quando a página morre por falta de memória. O valor aprendido fica salvo em `heap-cap-mb.txt`.
+_Avoid_: limite de RAM (não limita o processo inteiro), reserva
+
+**Recuperação**:
+Recriar a Janela principal depois que a página morre, no mesmo lugar e no mesmo estado (**Visível** ou **Oculta**). Se faltou memória, sobe o **Teto de memória** antes. Sem degrau para subir, desiste após 3 reinícios em 5 minutos.
+_Avoid_: Recarregar (é ação do usuário), restart
+
 ### Atualização
 
 **Release**:

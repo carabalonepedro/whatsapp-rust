@@ -50,8 +50,15 @@ pub fn check(app: &AppHandle) {
         CHECKING.store(false, Ordering::SeqCst);
         match result {
             Ok(Outcome::Restart(exe)) => {
-                let _ = std::process::Command::new(exe).spawn();
-                app.exit(0);
+                // Solta a trava de instância única antes de abrir a versão nova;
+                // senão ela acharia esta ainda rodando e se fecharia. A trava
+                // pertence à thread principal.
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    tauri_plugin_single_instance::destroy(&handle);
+                    let _ = std::process::Command::new(exe).spawn();
+                    handle.exit(0);
+                });
             }
             Ok(Outcome::Nothing) => {}
             Err(err) => prompt.error(&format!(
