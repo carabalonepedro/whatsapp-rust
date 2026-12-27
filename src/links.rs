@@ -22,30 +22,57 @@ const TWITTER_HOSTS: [&str; 6] = [
 #[cfg(windows)]
 const TWITTER_EXE: &str = "twitter-rust.exe";
 
+#[derive(Debug, PartialEq, Eq)]
+enum Destination {
+    /// A própria Janela principal.
+    Inside,
+    /// O app de Twitter ou o programa padrão do Windows.
+    Outside,
+    /// Lugar nenhum: o link é descartado.
+    Nowhere,
+}
+
 /// Navegação da própria janela. `true` = pode seguir dentro do app.
 pub fn on_navigation(url: &Url) -> bool {
-    if !is_external(url) {
-        return true;
+    let destination = destination(url);
+    if destination == Destination::Outside {
+        open(url);
     }
-    open(url);
-    false
+    destination == Destination::Inside
 }
 
 /// Pedido de nova janela (`target="_blank"`, `window.open`). O app só tem uma
 /// janela, então o pedido vai para o navegador ou é descartado.
 pub fn on_new_window(url: &Url) {
-    if is_external(url) {
+    if destination(url) == Destination::Outside {
         open(url);
     }
 }
 
-/// Endereço que deve abrir fora do app?
-fn is_external(url: &Url) -> bool {
+fn destination(url: &Url) -> Destination {
     match url.scheme() {
-        "http" | "https" => url.host_str() != Some(WHATSAPP_HOST),
-        "mailto" | "tel" => true,
-        _ => false,
+        "https" if is_whatsapp(url) => Destination::Inside,
+        "http" | "https" => Destination::Outside,
+        "mailto" | "tel" if is_shell_safe(url) => Destination::Outside,
+        "blob" if Url::parse(url.path()).is_ok_and(|inner| is_whatsapp(&inner)) => {
+            Destination::Inside
+        }
+        "about" if url.path() == "blank" => Destination::Inside,
+        _ => Destination::Nowhere,
     }
+}
+
+/// Exatamente a origem `https://web.whatsapp.com`.
+fn is_whatsapp(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str() == Some(WHATSAPP_HOST) && url.port().is_none()
+}
+
+/// `mailto:` e `tel:` chegam ao programa padrão pela linha de comando, e o
+/// parser de URL não escapa aspas nem espaços neles (em http, sim).
+fn is_shell_safe(url: &Url) -> bool {
+    url.as_str()
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c))
 }
 
 /// Post ou perfil do Twitter/X?
@@ -134,8 +161,12 @@ fn browse(_url: &Url) {}
 mod tests {
     use super::*;
 
+    fn to(url: &str) -> Destination {
+        destination(&url.parse().unwrap())
+    }
+
     fn external(url: &str) -> bool {
-        is_external(&url.parse().unwrap())
+        to(url) == Destination::Outside
     }
 
     #[test]
@@ -149,16 +180,27 @@ mod tests {
 
     #[test]
     fn whatsapp_web_stays_inside() {
-        assert!(!external("https://web.whatsapp.com/"));
-        assert!(!external("https://web.whatsapp.com/send?phone=1"));
-        assert!(!external("blob:https://web.whatsapp.com/abc"));
-        assert!(!external("about:blank"));
+        assert_eq!(to("https://web.whatsapp.com/"), Destination::Inside);
+        assert_eq!(to("https://web.whatsapp.com:443/send?phone=1"), Destination::Inside);
+        assert_eq!(to("blob:https://web.whatsapp.com/abc"), Destination::Inside);
+        assert_eq!(to("about:blank"), Destination::Inside);
     }
 
     #[test]
     fn lookalike_hosts_are_external() {
         assert!(external("https://web.whatsapp.com.evil.test/"));
         assert!(external("https://web.whatsapp.com@evil.test/"));
+        assert!(external("http://web.whatsapp.com/"));
+        assert!(external("https://web.whatsapp.com:8443/"));
+        assert_eq!(to("blob:https://evil.test/abc"), Destination::Nowhere);
+    }
+
+    #[test]
+    fn mail_and_phone_links_cannot_inject_arguments() {
+        assert!(external("mailto:a@example.com?subject=Oi%20tudo%20bem"));
+        for url in ["mailto:a@b.c\" /x", "mailto:a b", "tel:1\" /x", "mailto:a|b", "tel:1^2"] {
+            assert_eq!(to(url), Destination::Nowhere, "{url}");
+        }
     }
 
     #[test]
@@ -181,8 +223,8 @@ mod tests {
 
     #[test]
     fn dangerous_schemes_never_reach_the_shell() {
-        assert!(!external("file:///C:/Windows/System32/calc.exe"));
-        assert!(!external("ms-msdt:/id"));
-        assert!(!external("javascript:alert(1)"));
+        for url in ["file:///C:/Windows/System32/calc.exe", "ms-msdt:/id", "javascript:alert(1)"] {
+            assert_eq!(to(url), Destination::Nowhere, "{url}");
+        }
     }
 }
