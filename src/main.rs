@@ -4,7 +4,9 @@
 
 mod badge;
 mod bridge;
+mod heap;
 mod identity;
+mod links;
 mod tray;
 mod updater;
 mod window;
@@ -13,11 +15,18 @@ use tauri::{RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 fn main() {
-    updater::cleanup();
-
     let test_notification = std::env::args().any(|a| a == "--test-notification");
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if !test_notification {
+        // Precisa ser o primeiro plugin: numa segunda instância, ele avisa a que
+        // já está rodando e encerra o processo antes do resto do setup.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_from_another_instance(app);
+        }));
+    }
+
+    let app = builder
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             bridge::send_whatsapp_notification,
@@ -28,6 +37,10 @@ fn main() {
                 smoke_test_notification(app.handle());
                 return Ok(());
             }
+            // Depois da trava de instância única: uma segunda instância não pode
+            // apagar o `.new` de uma atualização em curso na primeira.
+            updater::cleanup();
+            heap::load(app.handle());
             tray::install(app)?;
             window::show(app.handle());
             Ok(())
@@ -42,6 +55,19 @@ fn main() {
             window::on_destroyed(app, &label);
         }
         _ => {}
+    });
+}
+
+/// O usuário abriu o app de novo: traz a Janela principal de volta.
+///
+/// O aviso chega dentro de um `SendMessage` da outra instância, onde o Windows
+/// recusa chamadas COM; criar o WebView2 ali (Hibernada) falharia. A thread
+/// devolve a chamada ao loop de eventos, fora desse contexto.
+fn show_from_another_instance(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || window::show(&handle));
     });
 }
 
