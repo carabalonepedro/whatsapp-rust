@@ -19,7 +19,7 @@ const TWITTER_HOSTS: [&str; 6] = [
     "www.twitter.com",
     "mobile.twitter.com",
 ];
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const TWITTER_EXE: &str = "twitter-rust.exe";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,9 +121,39 @@ fn twitter_app() -> Option<PathBuf> {
         return None;
     }
     let len = value.iter().position(|&c| c == 0)?;
-    let exe = PathBuf::from(std::ffi::OsString::from_wide(&value[..len]));
+    let exe = std::ffi::OsString::from_wide(&value[..len]).into_string().ok()?;
+    if !is_twitter_app_path(&exe) {
+        eprintln!("caminho do app de Twitter no registro recusado; usando o navegador");
+        return None;
+    }
+    let exe = PathBuf::from(exe);
     // O app pode ter sido apagado sem limpar o registro.
-    (exe.is_absolute() && exe.is_file()).then_some(exe)
+    exe.is_file().then_some(exe)
+}
+
+/// O valor do registro tem a cara de um twitter-rust.exe local?
+///
+/// Qualquer programa do mesmo usuário consegue trocar esse valor, então ele não
+/// é confiável. Esta checagem não impede quem também pode gravar arquivos na
+/// pasta do usuário; ela só evita que o link vá para outro programa
+/// (`mshta.exe`, `cmd.exe`...) ou para um caminho de rede. O twitter-rust é um
+/// executável avulso que se registra de onde estiver, então não há pasta fixa
+/// para conferir.
+#[cfg(any(windows, test))]
+fn is_twitter_app_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    // Só `X:\...`: sem UNC (`\\servidor`), `\\?\`, `\\.\` nem caminho relativo.
+    let local = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\';
+    if !local || path.contains('/') || path[2..].contains(':') {
+        return false;
+    }
+    let mut parts = path[3..].split('\\');
+    let name = parts.next_back();
+    parts.all(|part| !part.is_empty() && part != "." && part != "..")
+        && name.is_some_and(|name| name.eq_ignore_ascii_case(TWITTER_EXE))
 }
 
 #[cfg(not(windows))]
@@ -219,6 +249,38 @@ mod tests {
         let url = "https://x.com/jack".parse().unwrap();
         assert!(!open_in(None, &url));
         assert!(!open_in(Some(PathBuf::from("C:\\nao\\existe\\twitter-rust.exe")), &url));
+    }
+
+    #[test]
+    fn twitter_app_path_must_be_a_local_twitter_rust_exe() {
+        for ok in [
+            r"C:\Users\Ana\Downloads\twitter-rust.exe",
+            r"D:\Programas portáteis\X Rust\Twitter-Rust.EXE",
+            r"E:\twitter-rust.exe",
+        ] {
+            assert!(is_twitter_app_path(ok), "{ok}");
+        }
+        for bad in [
+            r"C:\Windows\System32\mshta.exe",
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\x\twitter-rust.exe.bat",
+            r"C:\x\twitter-rust.exe:payload",
+            r"C:\x\twitter-rust.exe\",
+            r"\\servidor\share\twitter-rust.exe",
+            r"\\?\UNC\servidor\share\twitter-rust.exe",
+            r"\\?\C:\x\twitter-rust.exe",
+            r"\\.\C:\x\twitter-rust.exe",
+            r"C:twitter-rust.exe",
+            r"twitter-rust.exe",
+            r"..\twitter-rust.exe",
+            r"C:\x\..\twitter-rust.exe",
+            r"C:\x\.\twitter-rust.exe",
+            r"C:\x\\twitter-rust.exe",
+            r"C:/x/twitter-rust.exe",
+            "",
+        ] {
+            assert!(!is_twitter_app_path(bad), "{bad}");
+        }
     }
 
     #[test]
