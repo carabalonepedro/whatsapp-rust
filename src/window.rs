@@ -30,6 +30,8 @@ pub fn get(app: &AppHandle) -> Option<WebviewWindow> {
 /// Oculta/Visível → Visível com foco; Hibernada → cria a janela.
 pub fn show(app: &AppHandle) {
     if let Some(win) = get(app) {
+        #[cfg(windows)]
+        memory::prefer_normal(&win);
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -102,14 +104,29 @@ fn build(app: &AppHandle, visible: bool) -> tauri::Result<WebviewWindow> {
     let win = builder.build()?;
     let handle = win.clone();
     win.on_window_event(move |event| match event {
-        // Fechar no X só deixa a janela Oculta
+        // Fechar no X só deixa a janela Oculta e reduz a meta de memória do WebView2
+        // (mantendo o WebSocket e as notificações 100% ativos).
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = handle.hide();
+            #[cfg(windows)]
+            memory::prefer_low(&handle);
         }
         WindowEvent::Focused(true) => {
+            #[cfg(windows)]
+            memory::prefer_normal(&handle);
             let _ = handle.request_user_attention(None);
             let _ = handle.eval("window.__waForceSyncBadge && window.__waForceSyncBadge()");
+        }
+        WindowEvent::Focused(false) | WindowEvent::Resized(_)
+            if handle.is_minimized().unwrap_or(false) || !handle.is_visible().unwrap_or(true) =>
+        {
+            #[cfg(windows)]
+            memory::prefer_low(&handle);
+        }
+        WindowEvent::Resized(_) if handle.is_visible().unwrap_or(false) => {
+            #[cfg(windows)]
+            memory::prefer_normal(&handle);
         }
         _ => {}
     });
@@ -118,6 +135,39 @@ fn build(app: &AppHandle, visible: bool) -> tauri::Result<WebviewWindow> {
     recovery::watch(&win)?;
 
     Ok(win)
+}
+
+/// Pede ao WebView2 para reduzir o uso de memória quando a janela está oculta
+/// ou minimizada, sem suspender o JS (assim as notificações continuam chegando).
+#[cfg(windows)]
+mod memory {
+    use tauri::WebviewWindow;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    pub fn prefer_low(win: &WebviewWindow) {
+        apply(win, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    }
+
+    pub fn prefer_normal(win: &WebviewWindow) {
+        apply(win, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    }
+
+    fn apply(
+        win: &WebviewWindow,
+        level: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+    ) {
+        let _ = win.with_webview(move |webview| unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2() {
+                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                    let _ = wv19.SetMemoryUsageTargetLevel(level);
+                }
+            }
+        });
+    }
 }
 
 /// Recuperação: a página morreu (em geral, por estourar o Teto de memória).
@@ -158,7 +208,8 @@ mod recovery {
                         return Ok(());
                     }
                     let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
-                    args.cast::<ICoreWebView2ProcessFailedEventArgs2>()?.Reason(&mut reason)?;
+                    args.cast::<ICoreWebView2ProcessFailedEventArgs2>()?
+                        .Reason(&mut reason)?;
                     let oom = reason == COREWEBVIEW2_PROCESS_FAILED_REASON_OUT_OF_MEMORY;
                     // Fora do callback: destruir o WebView2 aqui dentro seria reentrante.
                     let app = app.clone();
@@ -194,7 +245,12 @@ mod recovery {
         let _ = app.run_on_main_thread(move || {
             RECOVERING.store(false, Ordering::SeqCst);
             match build(&handle, placement.visible) {
-                Ok(win) => placement.apply(&win),
+                Ok(win) => {
+                    placement.apply(&win);
+                    if !placement.visible || placement.minimized {
+                        memory::prefer_low(&win);
+                    }
+                }
                 Err(e) => eprintln!("falha ao recriar a Janela principal: {e}"),
             }
         });
@@ -203,7 +259,9 @@ mod recovery {
                 .notification()
                 .builder()
                 .title(identity::app_name(app))
-                .body(format!("Faltou memória e o WhatsApp foi reaberto. Novo limite: {mb} MB."))
+                .body(format!(
+                    "Faltou memória e o WhatsApp foi reaberto. Novo limite: {mb} MB."
+                ))
                 .show();
         }
     }
@@ -236,7 +294,12 @@ mod recovery {
             } else {
                 win.outer_position().ok().zip(win.inner_size().ok())
             };
-            Self { visible: win.is_visible().unwrap_or(true), minimized, maximized, bounds }
+            Self {
+                visible: win.is_visible().unwrap_or(true),
+                minimized,
+                maximized,
+                bounds,
+            }
         }
 
         fn apply(&self, win: &WebviewWindow) {
